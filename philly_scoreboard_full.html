@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Philly Split-Flap Scoreboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>
+:root {
+ --bg:#05060a; --card-bg:#10121a; --accent:#f5f5f5; --muted:#777b88;
+ --flip-time:.6s; --eagles:#004c54; --phillies:#e81828;
+ --sixers:#006bb6; --flyers:#f74902;
+}
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui;}
+body{background:radial-gradient(circle at top,#151824,#05060a 70%);
+ height:100vh;color:var(--accent);display:flex;align-items:center;justify-content:center;}
+#card{width:min(90vw,900px);height:min(70vh,540px);background:var(--card-bg);
+ border-radius:26px;padding:32px;box-shadow:0 22px 70px rgba(0,0,0,0.6);
+ display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;
+ border:2px solid rgba(255,255,255,0.08);transition:.3s;}
+.flip-in{animation:flipIn var(--flip-time) ease-out;}
+@keyframes flipIn{0%{transform:rotateX(-90deg);opacity:0;}
+55%{transform:rotateX(15deg);opacity:1;}100%{transform:rotateX(0);opacity:1;}}
+.card-header{display:flex;justify-content:space-between;align-items:center;}
+.league-pill{padding:6px 14px;background:rgba(255,255,255,0.05);
+ border-radius:999px;letter-spacing:.15em;font-size:.75rem;text-transform:uppercase;color:var(--muted);}
+.status-pill{padding:6px 12px;border-radius:999px;display:inline-flex;align-items:center;
+ gap:6px;text-transform:uppercase;font-size:.75rem;}
+.status-live{background:rgba(0,255,120,0.18);color:#57ffb5;}
+.status-final{background:rgba(255,255,255,0.08);color:var(--muted);}
+.status-upcoming{background:rgba(55,165,255,0.16);color:#82cfff;}
+.score-row{display:flex;justify-content:space-between;padding:14px 20px;margin:10px 0;
+ background:rgba(255,255,255,0.04);border-radius:18px;}
+.label-abbr{font-size:1.3rem;font-weight:600;}
+.label-full{font-size:.8rem;color:var(--muted);}
+.score-box{font-size:2.8rem;font-variant-numeric:tabular-nums;}
+.clock-large{font-size:4rem;text-align:center;margin-top:30px;}
+.clock-sub{text-align:center;margin-top:10px;color:var(--muted);
+ text-transform:uppercase;letter-spacing:.14em;}
+.headline-main{font-size:1.7rem;text-align:center;margin-top:40px;line-height:1.3;}
+.headline-tag{text-align:center;margin-top:12px;font-size:.8rem;letter-spacing:.18em;
+ text-transform:uppercase;color:var(--muted);}
+.weather-big{font-size:2.3rem;text-align:center;margin-top:40px;}
+.divider{height:1px;background:linear-gradient(to right,transparent,
+ rgba(255,255,255,0.15),transparent);margin:20px 0;}
+.bottom{margin-top:8px;display:flex;justify-content:space-between;color:var(--muted);font-size:.8rem;}
+</style>
+</head>
+<body>
+<div id="card"></div>
+<script>
+const ROTATE_MS=10000, REFRESH_MS=60000, FINAL_KEEP_MIN=60;
+const ESPN={
+ nfl:"https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard",
+ nba:"https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+ nhl:"https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard",
+ mlb:"https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard"
+};
+const PHILLY_NAME_BY_LEAGUE={nfl:"Eagles",nba:"Sixers",nhl:"Flyers",mlb:"Phillies"};
+function teamColorByLeague(l){if(l==="nfl")return"var(--eagles)";
+ if(l==="nba")return"var(--sixers)";if(l==="nhl")return"var(--flyers)";
+ if(l==="mlb")return"var(--phillies)";return"rgba(255,255,255,0.2)";}
+function isPhillyGame(league,h,a){
+ const n=(h.name+" "+a.name).toLowerCase();
+ if(league==="nfl")return n.includes("eagles");
+ if(league==="nba")return n.includes("76ers")||n.includes("sixers");
+ if(league==="nhl")return n.includes("flyers");
+ if(league==="mlb")return n.includes("phillies");
+ return false;
+}
+function normalizeEvent(ev,league){
+ try{
+  const comp=ev.competitions[0];const c=comp.competitors;
+  const home=c.find(t=>t.homeAway==="home");const away=c.find(t=>t.homeAway==="away");
+  const raw=ev.status.type.name;let status="UPCOMING";
+  if(raw==="STATUS_IN_PROGRESS")status="LIVE";else if(raw==="STATUS_FINAL")status="FINAL";
+  return{league,homeTeam:home.team.shortDisplayName,awayTeam:away.team.shortDisplayName,
+   homeScore:Number(home.score)||0,awayScore:Number(away.score)||0,status,
+   startTime:comp.date,endTime:raw==="STATUS_FINAL"?new Date().toISOString():null,
+   involvesPhilly:isPhillyGame(league,home.team,away.team)};
+ }catch{return null;}
+}
+async function fetchLeague(l){
+ try{const d=await fetch(ESPN[l]).then(r=>r.json());
+  return d.events.map(e=>normalizeEvent(e,l)).filter(Boolean);}
+ catch{return [];}
+}
+async function getAllPhillyGames(){
+ const leagues=["nfl","nba","nhl","mlb"];
+ return (await Promise.all(leagues.map(fetchLeague))).flat().filter(g=>g.involvesPhilly);
+}
+async function getWeather(){
+ try{return (await fetch("https://wttr.in/Bordentown?format=3").then(r=>r.text())).trim();}
+ catch{return"Weather unavailable";}
+}
+async function parseRSS(url,s=2,m=10){
+ try{
+  const xml=await fetch(url).then(r=>r.text());
+  return [...xml.matchAll(/<title>(.*?)<\/title>/g)]
+    .map(m=>m[1]).slice(s,s+m);
+ }catch{return[];}
+}
+async function getESPN(){try{
+ const d=await fetch("https://site.api.espn.com/apis/site/v2/sports/news?limit=25").then(r=>r.json());
+ return d.articles.map(a=>({text:a.headline,label:"Sports"}));}catch{return[];}}
+async function getReuters(){return (await parseRSS("https://www.reuters.com/world/rss"))
+ .map(t=>({text:t,label:"World"}));}
+async function getAP(){return (await parseRSS("https://rss.apnews.com/apf-topnews"))
+ .map(t=>({text:t,label:"National"}));}
+async function getAllHeadlines(){
+ const[s,w,n]=await Promise.all([getESPN(),getReuters(),getAP()]);
+ return [...s,...w,...n];
+}
+const card=document.getElementById("card");
+function flipIn(){card.classList.remove("flip-in");void card.offsetWidth;card.classList.add("flip-in");}
+function renderClock(w){
+ flipIn();card.style.border="2px solid rgba(255,255,255,0.15)";
+ const now=new Date(),t=now.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"}),
+ d=now.toLocaleDateString([], {weekday:"long",month:"short",day:"numeric"});
+ card.innerHTML=`<div class='card-header'><div class='league-pill'>Dashboard</div></div>
+ <div class='clock-large'>${t}</div><div class='clock-sub'>${d}</div>
+ <div class='divider'></div><div class='bottom'><div>${w}</div><div>Idle</div></div>`;
+}
+function renderWeather(w){
+ flipIn();card.style.border="2px solid rgba(135,206,250,0.5)";
+ card.innerHTML=`<div class='card-header'><div class='league-pill'>Weather</div></div>
+ <div class='weather-big'>${w}</div>
+ <div class='divider'></div><div class='bottom'><div>Updated frequently</div><div>Bordentown</div></div>`;
+}
+function renderHeadlineSlide(t,l){
+ flipIn();card.style.border="2px solid rgba(255,255,255,0.1)";
+ card.innerHTML=`<div class='card-header'><div class='league-pill'>${l} News</div></div>
+ <div class='headline-main'>${t}</div><div class='headline-tag'>${l.toUpperCase()}</div>
+ <div class='divider'></div><div class='bottom'><div>Philly scoreboard</div><div>${l}</div></div>`;
+}
+function renderGameSlide(g){
+ flipIn();const color=teamColorByLeague(g.league);
+ card.style.border="2px solid "+color;card.style.boxShadow="0 22px 70px "+color+"88";
+ let cls=g.status==="LIVE"?"status-live":g.status==="FINAL"?"status-final":"status-upcoming";
+ card.innerHTML=`<div class='card-header'>
+ <div class='league-pill'>${g.league.toUpperCase()} • ${PHILLY_NAME_BY_LEAGUE[g.league]}</div>
+ <div><div class='status-pill ${cls}'>${g.status}</div></div></div>
+ <div class='score-row'><div><div class='label-abbr'>${g.homeTeam}</div>
+ <div class='label-full'>Home</div></div><div class='score-box'>${g.homeScore}</div></div>
+ <div class='score-row'><div><div class='label-abbr'>${g.awayTeam}</div>
+ <div class='label-full'>Away</div></div><div class='score-box'>${g.awayScore}</div></div>
+ <div class='divider'></div><div class='bottom'><div>${g.homeTeam} vs ${g.awayTeam}</div>
+ <div>${g.status}</div></div>`;
+}
+let slides=[],slideIndex=0,currentWeather="Loading…";
+function minutesSince(t){return(new Date()-new Date(t))/60000;}
+async function refreshData(){
+ try{
+  const[w,heads,games]=await Promise.all([getWeather(),getAllHeadlines(),getAllPhillyGames()]);
+  currentWeather=w;
+  const active=games.filter(g=>{
+   if(g.status==="LIVE")return true;
+   if(g.status==="FINAL"&&g.endTime)return minutesSince(g.endTime)<=FINAL_KEEP_MIN;
+   return false;
+  });
+  if(active.length>0){slides=active.map(g=>({type:"game",game:g}));}
+  else{
+   slides=[{type:"clock"},{type:"weather"}];
+   heads.forEach(h=>slides.push({type:"headline",text:h.text,label:h.label}));
+  }
+  if(slideIndex>=slides.length)slideIndex=0;
+ }catch(e){console.error(e);}
+}
+function showSlide(){
+ if(!slides.length)return;
+ const s=slides[slideIndex];
+ if(s.type==="game")renderGameSlide(s.game);
+ else if(s.type==="clock")renderClock(currentWeather);
+ else if(s.type==="weather")renderWeather(currentWeather);
+ else if(s.type==="headline")renderHeadlineSlide(s.text,s.label);
+ slideIndex=(slideIndex+1)%slides.length;
+}
+(async function init(){
+ await refreshData();
+ if(!slides.length)slides=[{type:"clock"},{type:"weather"}];
+ showSlide();
+ setInterval(showSlide,ROTATE_MS);
+ setInterval(refreshData,REFRESH_MS);
+})();
+</script>
+</body>
+</html>
